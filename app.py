@@ -180,7 +180,7 @@ with tabs[2]:
 
 with tabs[3]:
     base = filtered if "filtered" in locals() else df
-    st.header("CERINTA 4 - Analiza coloana categorica - -df")
+    st.header("CERINTA 4 - Analiza coloana categorica")
 
     numeric_cols = [c for c in base.columns if pd.api.types.is_numeric_dtype(base[c])]
     cat_cols = [c for c in base.columns if is_categorical(base[c]) and c not in numeric_cols]
@@ -270,4 +270,54 @@ with tabs[4]:
 
 with tabs[5]:
     st.header("ML")
-    st.info("Aici vom implementa cerintele pentru pagina ML.")
+
+    base = filtered if "filtered" in locals() else df
+
+    st.subheader("Problem Setup")
+
+    all_cols = list(base.columns)
+    if len(all_cols) < 2:
+        st.warning("Datasetul trebuie sa aiba cel putin 2 coloane.")
+        st.stop()
+
+    target_col = st.selectbox("Selecteaza coloana tinta (target)", all_cols)
+
+    remaining_cols = [c for c in all_cols if c != target_col]
+
+    mode = st.radio(
+        "Cum vrei sa alegi feature-urile?",
+        ["Select all (fara target)", "Alege manual", "Select all si exclude coloane"],
+        horizontal=True
+    )
+
+    if mode == "Select all (fara target)":
+        feature_cols = remaining_cols
+
+    elif mode == "Alege manual":
+        feature_cols = st.multiselect("Selecteaza feature-uri", remaining_cols, default=remaining_cols)
+
+    else:
+        exclude_cols = st.multiselect("Exclude coloane", remaining_cols, default=[])
+        feature_cols = [c for c in remaining_cols if c not in exclude_cols]
+
+    feature_cols = [c for c in feature_cols if c != target_col]
+
+    st.divider()
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Randuri", f"{base.shape[0]}")
+    c2.metric("Coloane", f"{base.shape[1]}")
+    c3.metric("Feature-uri selectate", f"{len(feature_cols)}")
+
+    st.write("Target ales:", target_col)
+    st.write("Feature-uri alese:", feature_cols)
+
+    if len(feature_cols) == 0:
+        st.error("Trebuie sa selectezi cel putin un feature.")
+        st.stop()
+
+    X = base[feature_cols].copy()
+    y = base[target_col].copy()
+
+    st.subheader("Preview date pentru ML")
+    st.dataframe(pd.concat([X, y], axis=1).head(10), use_container_width=True)
