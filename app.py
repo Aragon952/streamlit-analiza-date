@@ -313,6 +313,9 @@ with tabs[5]:
     X = base[feature_cols].copy()
     y = base[target_col].copy()
 
+    st.subheader("Preview inainte de preprocesare")
+    st.dataframe(pd.concat([X, y.rename("target")], axis=1).head(20), use_container_width=True)
+
     st.divider()
     st.subheader("Preprocesare (Pipeline)")
 
@@ -475,3 +478,26 @@ with tabs[5]:
     }
 
     st.success("Pipeline configurat si salvat. In pasul urmator vom antrena si compara 2-3 algoritmi ML.")
+    st.subheader("Preview dupa preprocesare")
+
+    pp = preprocessor.fit(X_train, y_train)
+    Xt_train = pp.transform(X_train)
+
+    n_rows_show = min(20, Xt_train.shape[0])
+
+    if hasattr(Xt_train, "toarray"):
+        Xt_dense = Xt_train[:n_rows_show].toarray()
+    else:
+        Xt_dense = np.array(Xt_train[:n_rows_show])
+
+    st.write(f"Shape dupa preprocesare (train): {Xt_train.shape[0]} x {Xt_train.shape[1]}")
+
+    try:
+        feature_names = pp.get_feature_names_out()
+        cols_show = list(feature_names[:min(60, len(feature_names))])
+        df_show = pd.DataFrame(Xt_dense[:, :len(cols_show)], columns=cols_show)
+        st.dataframe(df_show, use_container_width=True)
+    except Exception:
+        df_show = pd.DataFrame(Xt_dense[:, :min(60, Xt_dense.shape[1])])
+        st.dataframe(df_show, use_container_width=True)
+
