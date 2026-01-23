@@ -61,7 +61,7 @@ if df is None or df.empty:
 
 st.success(f"Fisier incarcat corect | Randuri: {len(df)} | Coloane: {df.shape[1]}")
 
-tabs = st.tabs(["Cerinta 1", "Cerinta 2", "Cerinta 3", "Cerinta 4", "Cerinta 5"])
+tabs = st.tabs(["Cerinta 1", "Cerinta 2", "Cerinta 3", "Cerinta 4", "Cerinta 5", "ML"])
 
 with tabs[0]:
     st.subheader("Primele 10 randuri")
@@ -267,3 +267,7 @@ with tabs[4]:
         vis_scatter_df["index"] = np.arange(len(vis_scatter_df))
         fig_pts = px.scatter(vis_scatter_df, x="index", y=col_out, color="outlier", title=f"Puncte si outlieri - {col_out}")
         st.plotly_chart(fig_pts, use_container_width=True)
+
+with tabs[5]:
+    st.header("ML")
+    st.info("Aici vom implementa cerintele pentru pagina ML.")
