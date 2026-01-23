@@ -9,6 +9,15 @@ from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import OneHotEncoder, StandardScaler, MinMaxScaler
 from sklearn.feature_selection import SelectKBest, f_classif, f_regression
+from sklearn.linear_model import LogisticRegression, LinearRegression, Ridge, Lasso
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor, GradientBoostingClassifier, GradientBoostingRegressor
+from sklearn.svm import SVC, SVR
+from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+from sklearn.metrics import (
+    accuracy_score, precision_recall_fscore_support, confusion_matrix,
+    roc_auc_score, roc_curve,
+    mean_absolute_error, mean_squared_error, r2_score
+)
 
 st.set_page_config(page_title="Analiza dataset", layout="wide")
 st.title("Aplicatie Streamlit - Analiza Dataset")
@@ -349,7 +358,27 @@ with tabs[5]:
     X_work = X.copy()
     y_work = y.copy()
 
-    if use_outliers and numeric_cols:
+    y_numeric = pd.to_numeric(y_work, errors="coerce") if pd.api.types.is_numeric_dtype(y_work) else None
+    y_nonnull = y_work.dropna()
+    if y_nonnull.empty:
+        st.error("Target are doar valori lipsa.")
+        st.stop()
+
+    problem_type = "regression"
+    if pd.api.types.is_numeric_dtype(y_nonnull):
+        uniq = y_nonnull.nunique(dropna=True)
+        if uniq <= 20:
+            problem_type = "classification"
+        else:
+            problem_type = "regression"
+    else:
+        problem_type = "classification"
+
+    keep = y_work.notna()
+    X_work = X_work[keep]
+    y_work = y_work[keep]
+
+    if use_outliers and numeric_cols and len(X_work) > 0:
         mask_all = pd.Series(True, index=X_work.index)
         for col in numeric_cols:
             s = pd.to_numeric(X_work[col], errors="coerce")
@@ -371,25 +400,9 @@ with tabs[5]:
         after = len(X_work)
         st.info(f"Outlier removal activ: randuri inainte {before}, dupa {after}, diferenta {after - before}")
 
-    problem_type = "regression"
-    y_nonnull = y_work.dropna()
-    if y_nonnull.empty:
-        st.error("Target are doar valori lipsa.")
+    if len(X_work) < 10:
+        st.warning("Prea putine randuri pentru ML dupa curatare/filtrare.")
         st.stop()
-
-    if pd.api.types.is_numeric_dtype(y_nonnull):
-        uniq = y_nonnull.nunique(dropna=True)
-        if uniq <= 20:
-            problem_type = "classification"
-        else:
-            problem_type = "regression"
-    else:
-        problem_type = "classification"
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X_work, y_work, test_size=test_size, random_state=int(random_state),
-        stratify=y_work if problem_type == "classification" else None
-    )
 
     if impute_method in ["mean", "median"] and not numeric_cols:
         impute_method_numeric = "most_frequent"
@@ -421,83 +434,338 @@ with tabs[5]:
         remainder="drop"
     )
 
-    selector = None
-    if use_selectk:
-        if problem_type == "classification":
-            score_func = f_classif
-        else:
-            score_func = f_regression
+    if problem_type == "classification":
+        strat = y_work
+        if strat.nunique(dropna=True) < 2:
+            st.error("Pentru clasificare ai nevoie de cel putin 2 clase in target.")
+            st.stop()
+    else:
+        strat = None
 
-        Xt = preprocessor.fit_transform(X_train, y_train)
-        n_features_after = Xt.shape[1]
+    X_train, X_test, y_train, y_test = train_test_split(
+        X_work, y_work,
+        test_size=float(test_size),
+        random_state=int(random_state),
+        stratify=strat
+    )
+
+    if use_selectk:
+        score_func = f_classif if problem_type == "classification" else f_regression
+        Xt_temp = preprocessor.fit_transform(X_train, y_train)
+        n_features_after = Xt_temp.shape[1]
         k_final = int(k_value)
+        if k_final > n_features_after:
+            k_final = "all"
         if k_final <= 0:
             k_final = "all"
-        if isinstance(k_final, int) and k_final > n_features_after:
-            k_final = "all"
-        selector = SelectKBest(score_func=score_func, k=k_final)
-
-        pipeline = Pipeline(steps=[
+        preprocess_pipeline = Pipeline(steps=[
             ("preprocess", preprocessor),
-            ("selectk", selector)
+            ("selectk", SelectKBest(score_func=score_func, k=k_final))
         ])
     else:
-        pipeline = Pipeline(steps=[
+        preprocess_pipeline = Pipeline(steps=[
             ("preprocess", preprocessor)
         ])
 
-    st.subheader("Rezumat pipeline")
-    st.write("Problem type:", problem_type)
-    st.write("Numeric cols:", numeric_cols)
-    st.write("Categorical cols:", categorical_cols)
-    st.write("Imputare:", impute_method)
-    st.write("Scalare:", scaler_choice)
-    st.write("Outlier removal:", "On" if use_outliers else "Off")
-    st.write("SelectKBest:", "On" if use_selectk else "Off")
-
-    st.divider()
-    st.subheader("Split train/test")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Train rows", f"{len(X_train)}")
-    c2.metric("Test rows", f"{len(X_test)}")
-    c3.metric("Train cols", f"{X_train.shape[1]}")
-    c4.metric("Test cols", f"{X_test.shape[1]}")
-
-    st.session_state["ml_setup"] = {
-        "base_is_filtered": True if "filtered" in locals() else False,
-        "target_col": target_col,
-        "feature_cols": feature_cols,
-        "numeric_cols": numeric_cols,
-        "categorical_cols": categorical_cols,
-        "problem_type": problem_type,
-        "pipeline": pipeline,
-        "X_train": X_train,
-        "X_test": X_test,
-        "y_train": y_train,
-        "y_test": y_test
-    }
-
-    st.success("Pipeline configurat si salvat. In pasul urmator vom antrena si compara 2-3 algoritmi ML.")
-    st.subheader("Preview dupa preprocesare")
-
-    pp = preprocessor.fit(X_train, y_train)
-    Xt_train = pp.transform(X_train)
+    st.subheader("Preview dupa preprocesare (train)")
+    pp_fit = preprocess_pipeline.fit(X_train, y_train)
+    Xt_train = pp_fit.transform(X_train)
+    st.write(f"Shape dupa preprocesare (train): {Xt_train.shape[0]} x {Xt_train.shape[1]}")
 
     n_rows_show = min(20, Xt_train.shape[0])
-
     if hasattr(Xt_train, "toarray"):
         Xt_dense = Xt_train[:n_rows_show].toarray()
     else:
         Xt_dense = np.array(Xt_train[:n_rows_show])
 
-    st.write(f"Shape dupa preprocesare (train): {Xt_train.shape[0]} x {Xt_train.shape[1]}")
-
     try:
-        feature_names = pp.get_feature_names_out()
-        cols_show = list(feature_names[:min(60, len(feature_names))])
+        feat_names = pp_fit.named_steps["preprocess"].get_feature_names_out()
+        cols_show = list(feat_names[:min(60, len(feat_names))])
         df_show = pd.DataFrame(Xt_dense[:, :len(cols_show)], columns=cols_show)
         st.dataframe(df_show, use_container_width=True)
     except Exception:
-        df_show = pd.DataFrame(Xt_dense[:, :min(60, Xt_dense.shape[1])])
-        st.dataframe(df_show, use_container_width=True)
+        st.dataframe(pd.DataFrame(Xt_dense[:, :min(60, Xt_dense.shape[1])]), use_container_width=True)
+
+    st.divider()
+    st.subheader("Models")
+
+    if problem_type == "classification":
+        available_models = ["Logistic Regression", "Random Forest", "SVM (SVC)", "KNN", "Gradient Boosting"]
+        default_models = ["Logistic Regression", "Random Forest"]
+        avg_mode = st.selectbox("Averaging pentru Precision/Recall/F1", ["macro", "weighted"], index=1)
+        best_metric = st.selectbox("Metrica pentru best model", ["accuracy", "f1", "roc_auc"], index=1)
+    else:
+        available_models = ["Linear Regression", "Ridge", "Lasso", "Random Forest", "SVR", "KNN", "Gradient Boosting"]
+        default_models = ["Ridge", "Random Forest"]
+        best_metric = st.selectbox("Metrica pentru best model", ["rmse", "mae", "r2"], index=0)
+
+    selected_models = st.multiselect("Selecteaza algoritmii", available_models, default=[m for m in default_models if m in available_models])
+
+    model_params = {}
+
+    if "Logistic Regression" in selected_models:
+        with st.expander("Logistic Regression parametri", expanded=False):
+            c = st.number_input("C (inverse regularization)", min_value=0.0001, max_value=1000.0, value=1.0, step=0.1, key="lr_c")
+            max_iter = st.slider("max_iter", 100, 5000, 1000, 100, key="lr_max_iter")
+            penalty = st.selectbox("penalty", ["l2", "l1"], index=0, key="lr_penalty")
+            solver = "liblinear" if penalty == "l1" else "lbfgs"
+            model_params["Logistic Regression"] = {"C": float(c), "max_iter": int(max_iter), "penalty": penalty, "solver": solver}
+
+    if "Random Forest" in selected_models:
+        with st.expander("Random Forest parametri", expanded=False):
+            n_estimators = st.slider("n_estimators", 50, 500, 200, 50, key="rf_n")
+            max_depth = st.slider("max_depth", 0, 50, 0, 1, key="rf_depth")
+            min_samples_split = st.slider("min_samples_split", 2, 20, 2, 1, key="rf_mss")
+            model_params["Random Forest"] = {"n_estimators": int(n_estimators), "max_depth": (None if max_depth == 0 else int(max_depth)), "min_samples_split": int(min_samples_split)}
+
+    if "SVM (SVC)" in selected_models:
+        with st.expander("SVM (SVC) parametri", expanded=False):
+            c = st.number_input("C", min_value=0.0001, max_value=1000.0, value=1.0, step=0.1, key="svc_c")
+            kernel = st.selectbox("kernel", ["rbf", "linear", "poly"], index=0, key="svc_kernel")
+            gamma = st.selectbox("gamma", ["scale", "auto"], index=0, key="svc_gamma")
+            model_params["SVM (SVC)"] = {"C": float(c), "kernel": kernel, "gamma": gamma, "probability": True}
+
+    if "KNN" in selected_models:
+        with st.expander("KNN parametri", expanded=False):
+            n_neighbors = st.slider("n_neighbors", 1, 50, 7, 1, key="knn_k")
+            weights = st.selectbox("weights", ["uniform", "distance"], index=0, key="knn_w")
+            p = st.selectbox("p (1=manhattan, 2=euclidean)", [1, 2], index=1, key="knn_p")
+            model_params["KNN"] = {"n_neighbors": int(n_neighbors), "weights": weights, "p": int(p)}
+
+    if "Gradient Boosting" in selected_models:
+        with st.expander("Gradient Boosting parametri", expanded=False):
+            n_estimators = st.slider("n_estimators", 50, 500, 200, 50, key="gb_n")
+            learning_rate = st.number_input("learning_rate", min_value=0.001, max_value=1.0, value=0.1, step=0.01, key="gb_lr")
+            max_depth = st.slider("max_depth", 1, 10, 3, 1, key="gb_depth")
+            model_params["Gradient Boosting"] = {"n_estimators": int(n_estimators), "learning_rate": float(learning_rate), "max_depth": int(max_depth)}
+
+    if "Linear Regression" in selected_models:
+        with st.expander("Linear Regression parametri", expanded=False):
+            fit_intercept = st.checkbox("fit_intercept", value=True, key="lin_fit")
+            model_params["Linear Regression"] = {"fit_intercept": bool(fit_intercept)}
+
+    if "Ridge" in selected_models:
+        with st.expander("Ridge parametri", expanded=False):
+            alpha = st.number_input("alpha", min_value=0.0, max_value=1000.0, value=1.0, step=0.5, key="ridge_a")
+            fit_intercept = st.checkbox("fit_intercept", value=True, key="ridge_fit")
+            model_params["Ridge"] = {"alpha": float(alpha), "fit_intercept": bool(fit_intercept)}
+
+    if "Lasso" in selected_models:
+        with st.expander("Lasso parametri", expanded=False):
+            alpha = st.number_input("alpha", min_value=0.0, max_value=10.0, value=0.1, step=0.05, key="lasso_a")
+            max_iter = st.slider("max_iter", 1000, 20000, 5000, 500, key="lasso_it")
+            model_params["Lasso"] = {"alpha": float(alpha), "max_iter": int(max_iter)}
+
+    if "SVR" in selected_models:
+        with st.expander("SVR parametri", expanded=False):
+            c = st.number_input("C", min_value=0.0001, max_value=1000.0, value=10.0, step=1.0, key="svr_c")
+            epsilon = st.number_input("epsilon", min_value=0.0, max_value=10.0, value=0.1, step=0.05, key="svr_eps")
+            kernel = st.selectbox("kernel", ["rbf", "linear", "poly"], index=0, key="svr_kernel")
+            model_params["SVR"] = {"C": float(c), "epsilon": float(epsilon), "kernel": kernel}
+
+    train_btn = st.button("Train models", type="primary", disabled=(len(selected_models) < 1))
+
+    results = []
+    trained = {}
+
+    def build_estimator(name):
+        p = model_params.get(name, {})
+        if problem_type == "classification":
+            if name == "Logistic Regression":
+                return LogisticRegression(C=p["C"], max_iter=p["max_iter"], penalty=p["penalty"], solver=p["solver"])
+            if name == "Random Forest":
+                return RandomForestClassifier(n_estimators=p["n_estimators"], max_depth=p["max_depth"], min_samples_split=p["min_samples_split"], random_state=int(random_state))
+            if name == "SVM (SVC)":
+                return SVC(C=p["C"], kernel=p["kernel"], gamma=p["gamma"], probability=True, random_state=int(random_state))
+            if name == "KNN":
+                return KNeighborsClassifier(n_neighbors=p["n_neighbors"], weights=p["weights"], p=p["p"])
+            if name == "Gradient Boosting":
+                return GradientBoostingClassifier(n_estimators=p["n_estimators"], learning_rate=p["learning_rate"], max_depth=p["max_depth"], random_state=int(random_state))
+        else:
+            if name == "Linear Regression":
+                return LinearRegression(fit_intercept=p["fit_intercept"])
+            if name == "Ridge":
+                return Ridge(alpha=p["alpha"], fit_intercept=p["fit_intercept"], random_state=int(random_state))
+            if name == "Lasso":
+                return Lasso(alpha=p["alpha"], max_iter=p["max_iter"], random_state=int(random_state))
+            if name == "Random Forest":
+                return RandomForestRegressor(n_estimators=model_params["Random Forest"]["n_estimators"], max_depth=model_params["Random Forest"]["max_depth"], min_samples_split=model_params["Random Forest"]["min_samples_split"], random_state=int(random_state))
+            if name == "SVR":
+                return SVR(C=p["C"], epsilon=p["epsilon"], kernel=p["kernel"])
+            if name == "KNN":
+                return KNeighborsRegressor(n_neighbors=model_params["KNN"]["n_neighbors"], weights=model_params["KNN"]["weights"], p=model_params["KNN"]["p"])
+            if name == "Gradient Boosting":
+                return GradientBoostingRegressor(n_estimators=model_params["Gradient Boosting"]["n_estimators"], learning_rate=model_params["Gradient Boosting"]["learning_rate"], max_depth=model_params["Gradient Boosting"]["max_depth"], random_state=int(random_state))
+        return None
+
+    def eval_classification(y_true, y_pred, y_score=None):
+        acc = accuracy_score(y_true, y_pred)
+        pr, rc, f1, _ = precision_recall_fscore_support(y_true, y_pred, average=avg_mode, zero_division=0)
+        out = {"accuracy": float(acc), "precision": float(pr), "recall": float(rc), "f1": float(f1)}
+        rocauc = None
+        if y_score is not None:
+            uniq = pd.Series(y_true).nunique(dropna=True)
+            if uniq == 2:
+                try:
+                    rocauc = roc_auc_score(y_true, y_score)
+                except Exception:
+                    rocauc = None
+        out["roc_auc"] = float(rocauc) if rocauc is not None else np.nan
+        return out
+
+    def eval_regression(y_true, y_pred):
+        mae = mean_absolute_error(y_true, y_pred)
+        mse = mean_squared_error(y_true, y_pred)
+        rmse = float(np.sqrt(mse))
+        r2 = r2_score(y_true, y_pred)
+        return {"mae": float(mae), "mse": float(mse), "rmse": float(rmse), "r2": float(r2)}
+
+    if train_btn:
+        if len(selected_models) < 1:
+            st.error("Selecteaza cel putin un model.")
+        else:
+            for name in selected_models:
+                est = build_estimator(name)
+                if est is None:
+                    continue
+
+                full = Pipeline(steps=[
+                    ("prep", preprocess_pipeline),
+                    ("model", est)
+                ])
+
+                try:
+                    full.fit(X_train, y_train)
+                except Exception as e:
+                    results.append({"model": name, "error": str(e)})
+                    continue
+
+                try:
+                    y_pred = full.predict(X_test)
+                except Exception as e:
+                    results.append({"model": name, "error": str(e)})
+                    continue
+
+                if problem_type == "classification":
+                    y_score = None
+                    uniq = pd.Series(y_test).nunique(dropna=True)
+                    if uniq == 2:
+                        try:
+                            if hasattr(full.named_steps["model"], "predict_proba"):
+                                y_score = full.predict_proba(X_test)[:, 1]
+                            elif hasattr(full.named_steps["model"], "decision_function"):
+                                y_score = full.decision_function(X_test)
+                        except Exception:
+                            y_score = None
+                    met = eval_classification(y_test, y_pred, y_score=y_score)
+                    row = {"model": name, **met}
+                    trained[name] = {"pipeline": full, "y_pred": y_pred, "y_score": y_score}
+                    results.append(row)
+                else:
+                    met = eval_regression(y_test, y_pred)
+                    row = {"model": name, **met}
+                    trained[name] = {"pipeline": full, "y_pred": y_pred}
+                    results.append(row)
+
+            st.session_state["ml_trained"] = {
+                "problem_type": problem_type,
+                "target_col": target_col,
+                "feature_cols": feature_cols,
+                "numeric_cols": numeric_cols,
+                "categorical_cols": categorical_cols,
+                "X_train": X_train,
+                "X_test": X_test,
+                "y_train": y_train,
+                "y_test": y_test,
+                "models": trained,
+                "results": results
+            }
+
+    st.divider()
+    st.subheader("Evaluare si comparatie (test)")
+
+    if "ml_trained" not in st.session_state or not st.session_state["ml_trained"].get("results"):
+        st.info("Antreneaza modelele pentru a vedea rezultatele.")
+        st.stop()
+
+    res = st.session_state["ml_trained"]["results"]
+    res_df = pd.DataFrame(res)
+
+    if "error" in res_df.columns:
+        err_rows = res_df[res_df["error"].notna()] if res_df["error"].notna().any() else pd.DataFrame()
+        ok_rows = res_df[res_df.get("error").isna()] if "error" in res_df.columns else res_df
+    else:
+        err_rows = pd.DataFrame()
+        ok_rows = res_df
+
+    if not err_rows.empty:
+        st.warning("Unele modele au esuat la antrenare/predictie:")
+        st.dataframe(err_rows[["model", "error"]], use_container_width=True)
+
+    if ok_rows.empty:
+        st.error("Nu exista modele antrenate cu succes.")
+        st.stop()
+
+    st.subheader("Tabel comparativ")
+    st.dataframe(ok_rows, use_container_width=True)
+
+    if problem_type == "classification":
+        metric_to_opt = best_metric
+        higher_is_better = True
+    else:
+        metric_to_opt = best_metric
+        higher_is_better = True if metric_to_opt == "r2" else False
+
+    ok_rows_num = ok_rows.copy()
+    if metric_to_opt not in ok_rows_num.columns:
+        st.warning("Metrica aleasa nu exista in rezultate.")
+        st.stop()
+
+    ok_rows_num = ok_rows_num.dropna(subset=[metric_to_opt])
+    if ok_rows_num.empty:
+        st.warning("Nu se poate selecta best model (metrica lipsa).")
+        st.stop()
+
+    if higher_is_better:
+        best_row = ok_rows_num.sort_values(metric_to_opt, ascending=False).iloc[0]
+    else:
+        best_row = ok_rows_num.sort_values(metric_to_opt, ascending=True).iloc[0]
+
+    best_model_name = best_row["model"]
+    st.success(f"Best model (dupa {metric_to_opt}): {best_model_name}")
+
+    st.subheader("Detalii pentru un model")
+    model_names_ok = ok_rows_num["model"].tolist()
+    chosen_model = st.selectbox("Selecteaza model pentru detalii", model_names_ok, index=model_names_ok.index(best_model_name) if best_model_name in model_names_ok else 0)
+
+    trained_models = st.session_state["ml_trained"]["models"]
+    y_test = st.session_state["ml_trained"]["y_test"]
+    y_pred = trained_models[chosen_model]["y_pred"]
+
+    if problem_type == "classification":
+        cm = confusion_matrix(y_test, y_pred)
+        fig_cm = px.imshow(cm, text_auto=True, title=f"Confusion Matrix - {chosen_model}")
+        st.plotly_chart(fig_cm, use_container_width=True)
+
+        uniq = pd.Series(y_test).nunique(dropna=True)
+        y_score = trained_models[chosen_model].get("y_score", None)
+
+        if uniq == 2 and y_score is not None and (best_metric in ["roc_auc"] or True):
+            try:
+                auc = roc_auc_score(y_test, y_score)
+                fpr, tpr, _ = roc_curve(y_test, y_score)
+                roc_df = pd.DataFrame({"fpr": fpr, "tpr": tpr})
+                st.metric("ROC-AUC", f"{auc:.4f}")
+                fig_roc = px.line(roc_df, x="fpr", y="tpr", title=f"ROC curve - {chosen_model}")
+                st.plotly_chart(fig_roc, use_container_width=True)
+            except Exception:
+                st.info("ROC-AUC indisponibil pentru acest model/date.")
+        else:
+            st.info("ROC-AUC este disponibil doar pentru clasificare binara si daca modelul poate produce scoruri (probabilitati).")
+
+    else:
+        pred_df = pd.DataFrame({"y_true": y_test.values, "y_pred": pd.Series(y_pred).values})
+        fig_sc = px.scatter(pred_df, x="y_true", y="y_pred", title=f"Predicted vs True - {chosen_model}")
+        st.plotly_chart(fig_sc, use_container_width=True)
+
 
