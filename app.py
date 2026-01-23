@@ -3,6 +3,12 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import plotly.express as px
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler, MinMaxScaler
+from sklearn.feature_selection import SelectKBest, f_classif, f_regression
 
 st.set_page_config(page_title="Analiza dataset", layout="wide")
 st.title("Aplicatie Streamlit - Analiza Dataset")
@@ -292,25 +298,13 @@ with tabs[5]:
 
     if mode == "Select all (fara target)":
         feature_cols = remaining_cols
-
     elif mode == "Alege manual":
         feature_cols = st.multiselect("Selecteaza feature-uri", remaining_cols, default=remaining_cols)
-
     else:
         exclude_cols = st.multiselect("Exclude coloane", remaining_cols, default=[])
         feature_cols = [c for c in remaining_cols if c not in exclude_cols]
 
     feature_cols = [c for c in feature_cols if c != target_col]
-
-    st.divider()
-
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Randuri", f"{base.shape[0]}")
-    c2.metric("Coloane", f"{base.shape[1]}")
-    c3.metric("Feature-uri selectate", f"{len(feature_cols)}")
-
-    st.write("Target ales:", target_col)
-    st.write("Feature-uri alese:", feature_cols)
 
     if len(feature_cols) == 0:
         st.error("Trebuie sa selectezi cel putin un feature.")
@@ -319,5 +313,165 @@ with tabs[5]:
     X = base[feature_cols].copy()
     y = base[target_col].copy()
 
-    st.subheader("Preview date pentru ML")
-    st.dataframe(pd.concat([X, y], axis=1).head(10), use_container_width=True)
+    st.divider()
+    st.subheader("Preprocesare (Pipeline)")
+
+    numeric_cols = [c for c in X.columns if pd.api.types.is_numeric_dtype(X[c])]
+    categorical_cols = [c for c in X.columns if c not in numeric_cols]
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Randuri", f"{X.shape[0]}")
+    c2.metric("Feature-uri", f"{X.shape[1]}")
+    c3.metric("Numeric / Categoric", f"{len(numeric_cols)} / {len(categorical_cols)}")
+
+    with st.expander("Optiuni preprocesare", expanded=True):
+        impute_method = st.selectbox("Metoda imputare", ["mean", "median", "most_frequent"], index=0)
+        scaler_choice = st.selectbox("Scalare", ["StandardScaler", "MinMaxScaler", "Fara"], index=0)
+
+        opt1, opt2 = st.columns(2)
+        with opt1:
+            use_outliers = st.checkbox("Eliminare outlieri (IQR, doar pe numeric)", value=False)
+        with opt2:
+            use_selectk = st.checkbox("Selectie features (SelectKBest)", value=False)
+
+        if use_outliers:
+            iqr_factor = st.slider("IQR factor", 1.0, 3.0, 1.5, 0.1)
+
+        if use_selectk:
+            k_value = st.slider("K (numar features dupa transformari)", 5, 200, 30)
+
+        test_size = st.slider("Test size", 0.1, 0.4, 0.2, 0.05)
+        random_state = st.number_input("Random state", min_value=0, max_value=999999, value=42, step=1)
+
+    X_work = X.copy()
+    y_work = y.copy()
+
+    if use_outliers and numeric_cols:
+        mask_all = pd.Series(True, index=X_work.index)
+        for col in numeric_cols:
+            s = pd.to_numeric(X_work[col], errors="coerce")
+            s_nonnull = s.dropna()
+            if s_nonnull.empty:
+                continue
+            q1 = s_nonnull.quantile(0.25)
+            q3 = s_nonnull.quantile(0.75)
+            iqr = q3 - q1
+            if pd.isna(iqr) or iqr == 0:
+                continue
+            lower = q1 - iqr_factor * iqr
+            upper = q3 + iqr_factor * iqr
+            mask_col = s.isna() | ((s >= lower) & (s <= upper))
+            mask_all = mask_all & mask_col
+        before = len(X_work)
+        X_work = X_work[mask_all]
+        y_work = y_work.loc[X_work.index]
+        after = len(X_work)
+        st.info(f"Outlier removal activ: randuri inainte {before}, dupa {after}, diferenta {after - before}")
+
+    problem_type = "regression"
+    y_nonnull = y_work.dropna()
+    if y_nonnull.empty:
+        st.error("Target are doar valori lipsa.")
+        st.stop()
+
+    if pd.api.types.is_numeric_dtype(y_nonnull):
+        uniq = y_nonnull.nunique(dropna=True)
+        if uniq <= 20:
+            problem_type = "classification"
+        else:
+            problem_type = "regression"
+    else:
+        problem_type = "classification"
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X_work, y_work, test_size=test_size, random_state=int(random_state),
+        stratify=y_work if problem_type == "classification" else None
+    )
+
+    if impute_method in ["mean", "median"] and not numeric_cols:
+        impute_method_numeric = "most_frequent"
+    else:
+        impute_method_numeric = impute_method
+
+    if scaler_choice == "StandardScaler":
+        scaler = StandardScaler()
+    elif scaler_choice == "MinMaxScaler":
+        scaler = MinMaxScaler()
+    else:
+        scaler = "passthrough"
+
+    num_steps = [("imputer", SimpleImputer(strategy=impute_method_numeric))]
+    if scaler != "passthrough":
+        num_steps.append(("scaler", scaler))
+    numeric_transformer = Pipeline(steps=num_steps)
+
+    cat_transformer = Pipeline(steps=[
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+        ("encoder", OneHotEncoder(handle_unknown="ignore"))
+    ])
+
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("num", numeric_transformer, numeric_cols),
+            ("cat", cat_transformer, categorical_cols)
+        ],
+        remainder="drop"
+    )
+
+    selector = None
+    if use_selectk:
+        if problem_type == "classification":
+            score_func = f_classif
+        else:
+            score_func = f_regression
+
+        Xt = preprocessor.fit_transform(X_train, y_train)
+        n_features_after = Xt.shape[1]
+        k_final = int(k_value)
+        if k_final <= 0:
+            k_final = "all"
+        if isinstance(k_final, int) and k_final > n_features_after:
+            k_final = "all"
+        selector = SelectKBest(score_func=score_func, k=k_final)
+
+        pipeline = Pipeline(steps=[
+            ("preprocess", preprocessor),
+            ("selectk", selector)
+        ])
+    else:
+        pipeline = Pipeline(steps=[
+            ("preprocess", preprocessor)
+        ])
+
+    st.subheader("Rezumat pipeline")
+    st.write("Problem type:", problem_type)
+    st.write("Numeric cols:", numeric_cols)
+    st.write("Categorical cols:", categorical_cols)
+    st.write("Imputare:", impute_method)
+    st.write("Scalare:", scaler_choice)
+    st.write("Outlier removal:", "On" if use_outliers else "Off")
+    st.write("SelectKBest:", "On" if use_selectk else "Off")
+
+    st.divider()
+    st.subheader("Split train/test")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Train rows", f"{len(X_train)}")
+    c2.metric("Test rows", f"{len(X_test)}")
+    c3.metric("Train cols", f"{X_train.shape[1]}")
+    c4.metric("Test cols", f"{X_test.shape[1]}")
+
+    st.session_state["ml_setup"] = {
+        "base_is_filtered": True if "filtered" in locals() else False,
+        "target_col": target_col,
+        "feature_cols": feature_cols,
+        "numeric_cols": numeric_cols,
+        "categorical_cols": categorical_cols,
+        "problem_type": problem_type,
+        "pipeline": pipeline,
+        "X_train": X_train,
+        "X_test": X_test,
+        "y_train": y_train,
+        "y_test": y_test
+    }
+
+    st.success("Pipeline configurat si salvat. In pasul urmator vom antrena si compara 2-3 algoritmi ML.")
