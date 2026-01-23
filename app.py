@@ -180,7 +180,7 @@ with tabs[2]:
 
 with tabs[3]:
     base = filtered if "filtered" in locals() else df
-    st.header("CERINTA 4 - Analiza coloana categorica")
+    st.header("CERINTA 4 - Analiza coloana categorica - fsd")
 
     numeric_cols = [c for c in base.columns if pd.api.types.is_numeric_dtype(base[c])]
     cat_cols = [c for c in base.columns if is_categorical(base[c]) and c not in numeric_cols]
